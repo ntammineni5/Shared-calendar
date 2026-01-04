@@ -1,0 +1,388 @@
+// Prisma schema for booking application
+// Based on production-ready PRD requirements
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================================================
+// USERS & AUTHENTICATION
+// ============================================================================
+
+model User {
+  id        String   @id @default(uuid())
+  email     String   @unique
+  password  String?  // Null for OAuth-only users
+  name      String
+  headline  String?
+  timezone  String   @default("UTC")
+  locale    String   @default("en")
+
+  emailVerified Boolean  @default(false)
+  isActive      Boolean  @default(true)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Notification preferences (JSON)
+  notificationPreferences Json @default("{\"email\": true, \"sms\": false}")
+
+  // Relations
+  calendarAccounts  CalendarAccount[]
+  availabilityRules AvailabilityRule[]
+  manualBlocks      ManualBlock[]
+  busyIntervals     BusyInterval[]
+  bookingPages      BookingPage[]
+  bookingsAsHost    Booking[]         @relation("HostBookings")
+  auditLogs         AuditLog[]
+
+  @@index([email])
+  @@map("users")
+}
+
+// ============================================================================
+// CALENDAR INTEGRATIONS
+// ============================================================================
+
+enum CalendarProvider {
+  GOOGLE
+  MICROSOFT
+  ICAL
+}
+
+enum CalendarAccountStatus {
+  ACTIVE
+  EXPIRED
+  REVOKED
+  ERROR
+}
+
+model CalendarAccount {
+  id       String   @id @default(uuid())
+  userId   String
+  user     User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  provider CalendarProvider
+
+  // Encrypted OAuth tokens (AES-256)
+  accessTokenEncrypted  String @db.Text
+  refreshTokenEncrypted String? @db.Text
+  tokenExpiresAt        DateTime?
+
+  // Provider-specific user identifier
+  providerUserId String
+  providerEmail  String?
+
+  status CalendarAccountStatus @default(ACTIVE)
+
+  // Webhook/sync
+  webhookChannelId String?
+  webhookExpiration DateTime?
+  lastSyncAt       DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Relations
+  calendars Calendar[]
+
+  @@unique([userId, provider, providerUserId])
+  @@index([userId])
+  @@map("calendar_accounts")
+}
+
+model Calendar {
+  id                String   @id @default(uuid())
+  calendarAccountId String
+  calendarAccount   CalendarAccount @relation(fields: [calendarAccountId], references: [id], onDelete: Cascade)
+
+  // Provider's calendar ID
+  providerCalendarId String
+  name               String
+  description        String?
+  isPrimary          Boolean @default(false)
+
+  // Whether to use this calendar for busy time computation
+  isBusySource Boolean @default(true)
+
+  // Color (for UI)
+  color String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([calendarAccountId, providerCalendarId])
+  @@index([calendarAccountId])
+  @@map("calendars")
+}
+
+// ============================================================================
+// AVAILABILITY CONFIGURATION
+// ============================================================================
+
+enum Weekday {
+  MONDAY
+  TUESDAY
+  WEDNESDAY
+  THURSDAY
+  FRIDAY
+  SATURDAY
+  SUNDAY
+}
+
+model AvailabilityRule {
+  id     String  @id @default(uuid())
+  userId String
+  user   User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  weekday   Weekday
+  startTime String // HH:MM format
+  endTime   String // HH:MM format
+
+  // Timezone for this rule (usually user's default timezone)
+  timezone String @default("UTC")
+
+  // For supporting multiple intervals per day
+  priority Int @default(0)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([userId])
+  @@map("availability_rules")
+}
+
+// ============================================================================
+// MANUAL BLOCKS (OFFLINE MEETINGS)
+// ============================================================================
+
+enum BlockVisibility {
+  PRIVATE  // Not shown to guests
+  BUSY     // Shows as "busy" to guests
+}
+
+model ManualBlock {
+  id     String @id @default(uuid())
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  title       String
+  description String?
+
+  // Time range (one-off blocks)
+  startDateTime DateTime?
+  endDateTime   DateTime?
+
+  // Recurrence (RRULE format for recurring blocks)
+  // Example: "FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR;BYHOUR=8;BYMINUTE=0"
+  recurrenceRule String? @db.Text
+
+  // Timezone
+  timezone String @default("UTC")
+
+  visibility BlockVisibility @default(PRIVATE)
+
+  // Category for organization
+  category String? // e.g., "Personal", "Travel", "Focus Time"
+
+  isActive Boolean @default(true)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([userId])
+  @@index([startDateTime, endDateTime])
+  @@map("manual_blocks")
+}
+
+// ============================================================================
+// BUSY INTERVALS (COMPUTED/CACHED)
+// ============================================================================
+
+enum BusyIntervalSource {
+  CALENDAR
+  MANUAL
+  BOOKING
+}
+
+model BusyInterval {
+  id     String @id @default(uuid())
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  source BusyIntervalSource
+
+  // Reference to source (calendar event ID, manual block ID, or booking ID)
+  sourceRef String?
+
+  startDateTime DateTime
+  endDateTime   DateTime
+
+  // For quick queries
+  date DateTime // Date only (for indexing)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([userId, date])
+  @@index([userId, startDateTime, endDateTime])
+  @@map("busy_intervals")
+}
+
+// ============================================================================
+// BOOKING PAGES
+// ============================================================================
+
+model BookingPage {
+  id     String @id @default(uuid())
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  title       String
+  description String? @db.Text
+  slug        String? // Optional friendly slug
+
+  // Unguessable link components
+  publicId        String  @unique @default(uuid()) // UUIDv4 for public part
+  secretTokenHash String  // bcrypt hash of secret token
+
+  // Settings (JSON for flexibility)
+  // Contains: duration, bufferBefore, bufferAfter, minimumNotice, bookingWindow, etc.
+  settings Json @default("{}")
+
+  // Example settings structure:
+  // {
+  //   "duration": 30,           // minutes
+  //   "bufferBefore": 0,
+  //   "bufferAfter": 0,
+  //   "minimumNotice": 240,     // 4 hours in minutes
+  //   "bookingWindow": 30,      // days
+  //   "requireConfirmation": false,
+  //   "collectPhone": false,
+  //   "customQuestions": []
+  // }
+
+  isActive Boolean @default(true)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Relations
+  bookings Booking[]
+
+  @@index([userId])
+  @@index([publicId])
+  @@map("booking_pages")
+}
+
+// ============================================================================
+// BOOKINGS
+// ============================================================================
+
+enum BookingStatus {
+  PENDING
+  CONFIRMED
+  CANCELLED
+  RESCHEDULED
+  NO_SHOW
+}
+
+model Booking {
+  id            String @id @default(uuid())
+  bookingPageId String
+  bookingPage   BookingPage @relation(fields: [bookingPageId], references: [id], onDelete: Restrict)
+
+  hostUserId String
+  hostUser   User   @relation("HostBookings", fields: [hostUserId], references: [id], onDelete: Restrict)
+
+  // Guest details
+  guestName  String
+  guestEmail String
+  guestPhone String?
+  guestNotes String? @db.Text
+
+  // Timezone info
+  guestTimezone String @default("UTC")
+
+  // Meeting time
+  startDateTime DateTime
+  endDateTime   DateTime
+
+  status BookingStatus @default(PENDING)
+
+  // Calendar event IDs (for updates/cancellations)
+  // JSON array: [{ provider: "GOOGLE", eventId: "abc123" }]
+  externalEventIds Json @default("[]")
+
+  // Cancellation/reschedule tokens (hashed)
+  cancelTokenHash     String?
+  rescheduleTokenHash String?
+
+  // Idempotency key (for preventing duplicate bookings)
+  idempotencyKey String? @unique
+
+  // Metadata (custom question answers, etc.)
+  metadata Json @default("{}")
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Soft delete
+  deletedAt DateTime?
+
+  @@index([bookingPageId])
+  @@index([hostUserId])
+  @@index([guestEmail])
+  @@index([startDateTime, endDateTime])
+  @@index([status])
+  @@map("bookings")
+}
+
+// ============================================================================
+// AUDIT LOGS
+// ============================================================================
+
+enum AuditAction {
+  USER_SIGNUP
+  USER_LOGIN
+  USER_LOGOUT
+  CALENDAR_CONNECTED
+  CALENDAR_DISCONNECTED
+  BOOKING_PAGE_CREATED
+  BOOKING_PAGE_UPDATED
+  BOOKING_PAGE_LINK_REGENERATED
+  BOOKING_CREATED
+  BOOKING_CANCELLED
+  BOOKING_RESCHEDULED
+  AVAILABILITY_RULE_UPDATED
+  MANUAL_BLOCK_CREATED
+  MANUAL_BLOCK_UPDATED
+  MANUAL_BLOCK_DELETED
+}
+
+model AuditLog {
+  id     String @id @default(uuid())
+  userId String?
+  user   User?  @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  action AuditAction
+
+  // IP address, user agent
+  ipAddress String?
+  userAgent String? @db.Text
+
+  // Additional context (JSON)
+  metadata Json @default("{}")
+
+  createdAt DateTime @default(now())
+
+  @@index([userId])
+  @@index([action])
+  @@index([createdAt])
+  @@map("audit_logs")
+}
