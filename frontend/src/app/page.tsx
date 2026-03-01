@@ -50,6 +50,23 @@ export default function Home() {
             </p>
           </div>
         </div>
+
+        <div className="mt-12 p-6 border-2 border-dashed border-indigo-200 rounded-xl bg-indigo-50/50 text-left">
+          <div className="flex items-center gap-3 mb-2">
+            <span className="text-2xl">🔍</span>
+            <h3 className="font-semibold text-lg text-indigo-900">Job Market Watcher</h3>
+            <span className="text-xs bg-indigo-100 text-indigo-700 px-2 py-0.5 rounded-full font-medium">New</span>
+          </div>
+          <p className="text-gray-600 mb-4">
+            Track job listings across Indeed, LinkedIn, RemoteOK & more. Filter by location, salary, visa sponsorship, remote/RTO, and experience. Get daily email digests at your preferred time.
+          </p>
+          <Link
+            href="/job-watcher"
+            className="inline-flex items-center gap-2 px-4 py-2 bg-indigo-600 text-white text-sm font-medium rounded-lg hover:bg-indigo-700 transition"
+          >
+            Open Job Watcher →
+          </Link>
+        </div>
       </div>
     </main>
   )
