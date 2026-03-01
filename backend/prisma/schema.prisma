@@ -33,13 +33,15 @@ model User {
   notificationPreferences Json @default("{\"email\": true, \"sms\": false}")
 
   // Relations
-  calendarAccounts  CalendarAccount[]
-  availabilityRules AvailabilityRule[]
-  manualBlocks      ManualBlock[]
-  busyIntervals     BusyInterval[]
-  bookingPages      BookingPage[]
-  bookingsAsHost    Booking[]         @relation("HostBookings")
-  auditLogs         AuditLog[]
+  calendarAccounts       CalendarAccount[]
+  availabilityRules      AvailabilityRule[]
+  manualBlocks           ManualBlock[]
+  busyIntervals          BusyInterval[]
+  bookingPages           BookingPage[]
+  bookingsAsHost         Booking[]         @relation("HostBookings")
+  auditLogs              AuditLog[]
+  jobWatchlists          JobWatchlist[]
+  jobNotificationPrefs   JobNotificationPreference?
 
   @@index([email])
   @@map("users")
@@ -385,4 +387,207 @@ model AuditLog {
   @@index([action])
   @@index([createdAt])
   @@map("audit_logs")
+}
+
+// ============================================================================
+// JOB MARKET WATCHER
+// ============================================================================
+
+enum WorkplaceType {
+  REMOTE
+  HYBRID
+  ONSITE
+  ANY
+}
+
+enum VisaSponsorship {
+  REQUIRED    // Only jobs that sponsor
+  NOT_NEEDED  // User doesn't need sponsorship
+  ANY
+}
+
+enum ExperienceLevel {
+  INTERNSHIP
+  ENTRY
+  MID
+  SENIOR
+  LEAD
+  EXECUTIVE
+  ANY
+}
+
+enum JobBoardSource {
+  INDEED
+  LINKEDIN
+  GLASSDOOR
+  REMOTEOK
+  WEWORKREMOTELY
+  BUILTIN
+}
+
+model JobWatchlist {
+  id          String  @id @default(uuid())
+  userId      String
+  user        User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  name        String
+  description String? @db.Text
+
+  // Core search keywords (comma-separated or JSON array)
+  keywords    String[] // e.g., ["software engineer", "backend developer"]
+
+  isActive    Boolean @default(true)
+
+  // Which job boards to scrape for this watchlist
+  sources     JobBoardSource[] @default([INDEED, LINKEDIN, REMOTEOK])
+
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  // Relations
+  filters     JobFilter?
+  jobListings JobListing[]
+
+  @@index([userId])
+  @@index([isActive])
+  @@map("job_watchlists")
+}
+
+model JobFilter {
+  id            String       @id @default(uuid())
+  watchlistId   String       @unique
+  watchlist     JobWatchlist @relation(fields: [watchlistId], references: [id], onDelete: Cascade)
+
+  // Location filters
+  locations     String[]     // e.g., ["New York, NY", "San Francisco, CA", "Remote"]
+  remoteOnly    Boolean      @default(false)
+  workplaceType WorkplaceType @default(ANY)
+
+  // Pay range filters (in USD/year)
+  minSalary     Int?
+  maxSalary     Int?
+  currency      String @default("USD")
+
+  // Experience level
+  experienceLevel ExperienceLevel @default(ANY)
+
+  // Visa / work authorization
+  visaSponsorship VisaSponsorship @default(ANY)
+  // Only include jobs that explicitly mention H1B sponsorship
+  requireH1b      Boolean @default(false)
+
+  // Job type filters
+  isFullTime      Boolean @default(true)
+  isPartTime      Boolean @default(false)
+  isContract      Boolean @default(false)
+  isInternship    Boolean @default(false)
+
+  // Skills/requirement keywords to match
+  requiredSkills  String[] // e.g., ["Python", "AWS", "Kubernetes"]
+  excludedSkills  String[] // e.g., ["PHP", "COBOL"] — jobs mentioning these are excluded
+
+  // Company filters
+  excludedCompanies String[] // Companies to skip
+  targetCompanies   String[] // If set, only show listings from these companies
+
+  // Date posted filter (in days, 0 = any time)
+  postedWithinDays Int @default(7)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@map("job_filters")
+}
+
+model JobListing {
+  id           String       @id @default(uuid())
+  watchlistId  String
+  watchlist    JobWatchlist @relation(fields: [watchlistId], references: [id], onDelete: Cascade)
+
+  // Job details
+  title        String
+  company      String
+  location     String?
+  workplaceType WorkplaceType @default(ANY)
+
+  // Compensation
+  salaryMin    Int?
+  salaryMax    Int?
+  salaryCurrency String @default("USD")
+  salaryRaw    String? // Raw salary text from listing
+
+  // Description
+  description  String? @db.Text
+  requirements String? @db.Text
+
+  // Classification
+  experienceLevel ExperienceLevel @default(ANY)
+  skills          String[] // Extracted skills from listing
+
+  // Visa / sponsorship
+  sponsorsVisa Boolean @default(false)
+  sponsorsH1b  Boolean @default(false)
+  visaRaw      String? // Raw visa text from listing
+
+  // Job type
+  isFullTime   Boolean @default(true)
+  isContract   Boolean @default(false)
+  isInternship Boolean @default(false)
+
+  // Source
+  source       JobBoardSource
+  sourceJobId  String?  // Original job ID on source platform
+  url          String   @db.Text
+  postedAt     DateTime?
+
+  // Tracking
+  isNew        Boolean @default(true)  // New since last digest
+  isSeen       Boolean @default(false)
+  isSaved      Boolean @default(false)
+  isHidden     Boolean @default(false)
+
+  // Match score (0-100 based on filter relevance)
+  matchScore   Int @default(0)
+
+  scrapedAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  @@unique([watchlistId, source, url])
+  @@index([watchlistId])
+  @@index([isNew])
+  @@index([isSaved])
+  @@index([postedAt])
+  @@index([matchScore])
+  @@map("job_listings")
+}
+
+model JobNotificationPreference {
+  id        String @id @default(uuid())
+  userId    String @unique
+  user      User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  // When to send the daily digest
+  // Time in HH:MM format (24h), in user's timezone
+  digestTime String @default("09:00")
+
+  // Timezone for scheduling (falls back to user.timezone)
+  timezone   String @default("UTC")
+
+  // Notification channels
+  emailEnabled Boolean @default(true)
+  digestEmail  String? // Override email (defaults to user's account email)
+
+  // Digest frequency: DAILY, WEEKDAYS, WEEKLY
+  frequency  String @default("DAILY")
+
+  // Minimum new jobs before sending digest (0 = always send)
+  minNewJobs Int @default(1)
+
+  // Last sent timestamp
+  lastSentAt DateTime?
+
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  @@map("job_notification_preferences")
 }
