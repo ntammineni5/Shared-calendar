@@ -21,6 +21,7 @@ import { ManualBlocksModule } from './manual-blocks/manual-blocks.module';
 import { NotificationsModule } from './notifications/notifications.module';
 import { PublicModule } from './public/public.module';
 import { HealthModule } from './health/health.module';
+import { JobWatcherModule } from './job-watcher/job-watcher.module';
 
 @Module({
   imports: [
@@ -59,6 +60,7 @@ import { HealthModule } from './health/health.module';
     NotificationsModule,
     PublicModule,
     HealthModule,
+    JobWatcherModule,
   ],
 })
 export class AppModule {}
